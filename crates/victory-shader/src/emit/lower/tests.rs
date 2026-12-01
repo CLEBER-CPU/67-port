@@ -7,6 +7,33 @@ use crate::{io, ir, resource, spill, structure};
 
 pub(super) const S_ENDPGM: u32 = 0xBF81_0000;
 
+#[test]
+fn waitcnt_barrier_mode_uses_only_legal_flags_for_each_stage() {
+    use super::{waitcnt_barrier_mode, waitcnt_memory_flags};
+
+    assert_eq!(waitcnt_barrier_mode(HwStage::Cs, 2 | 8), 2 | 8);
+    assert_eq!(waitcnt_barrier_mode(HwStage::Ms, 2 | 8), 2 | 8);
+    assert_eq!(waitcnt_barrier_mode(HwStage::Cs, 8), 8);
+    assert_eq!(waitcnt_barrier_mode(HwStage::Cs, 2), 2);
+    for stage in [HwStage::Ls, HwStage::Hs, HwStage::Es, HwStage::Gs, HwStage::Vs, HwStage::Ps] {
+        assert_eq!(waitcnt_barrier_mode(stage, 2 | 8), 2);
+        assert_eq!(waitcnt_barrier_mode(stage, 8), 0);
+    }
+
+    assert_eq!(waitcnt_memory_flags("s_waitcnt", 0x0070), 2 | 8);
+    assert_eq!(waitcnt_memory_flags("s_waitcnt", 0x0f70), 2 | 8);
+    assert_eq!(waitcnt_memory_flags("s_waitcnt", 0x3f70), 2);
+    assert_eq!(waitcnt_memory_flags("s_waitcnt", 0xc07f), 8);
+    assert_eq!(waitcnt_memory_flags("s_waitcnt", 0xff7f), 0);
+    assert_eq!(waitcnt_memory_flags("s_waitcnt_vmcnt", 0), 2);
+    assert_eq!(waitcnt_memory_flags("s_waitcnt_vscnt", 0), 2);
+    assert_eq!(waitcnt_memory_flags("s_waitcnt_lgkmcnt", 0), 8);
+    assert_eq!(waitcnt_memory_flags("s_waitcnt_lgkmcnt", 0x3f), 0);
+    assert_eq!(waitcnt_memory_flags("s_waitcnt_expcnt", 0), 0);
+    assert_eq!(waitcnt_memory_flags("s_waitcnt_depctr", 0), 0);
+}
+
+
 thread_local! {
     pub(super) static INSPECT_OFFSETS: std::cell::Cell<Option<fn(&super::super::bitcode::Module)>> =
         const { std::cell::Cell::new(None) };
