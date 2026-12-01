@@ -1346,6 +1346,41 @@ pub(super) fn code_table_after() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_CODE_TABLE_AFTER").is_some_and(|v| v == "1"))
 }
 
+/// Memory domains ordered by a GFX10 wait counter. Export and dependency
+/// counters are intentionally absent: SSA data dependencies already order
+/// their results, and they do not make prior memory writes visible.
+fn waitcnt_memory_flags(name: &str, imm: u16) -> u32 {
+    match name {
+        // GFX10 S_WAITCNT: VMCNT[3:0] + [15:14], EXPCNT[6:4], LGKMCNT[13:8].
+        // Both VM and LGKM are six-bit counters; 0x3f means no wait.
+        "s_waitcnt" => {
+            let vmcnt = imm & 0x000f | ((imm >> 14) << 4);
+            let lgkmcnt = imm >> 8 & 0x003f;
+            (if vmcnt != 0x3f { 2 } else { 0 })
+                | (if lgkmcnt != 0x3f { 8 } else { 0 })
+        }
+        "s_waitcnt_vscnt" | "s_waitcnt_vmcnt" => {
+            if imm & 0x003f != 0x003f { 2 } else { 0 }
+        }
+        "s_waitcnt_lgkmcnt" => {
+            if imm & 0x003f != 0x003f { 8 } else { 0 }
+        }
+        "s_wait_idle" => 2 | 8,
+        "s_waitcnt_expcnt" | "s_waitcnt_depctr" => 0,
+        _ => 0,
+    }
+}
+
+/// DXIL's TGSM fence is legal only in compute and mesh stages.
+fn waitcnt_barrier_mode(stage: HwStage, requested: u32) -> u32 {
+    let legal = if matches!(stage, HwStage::Cs | HwStage::Ms) {
+        2 | 8
+    } else {
+        2
+    };
+    requested & legal
+}
+
 impl<'a> Lower<'a> {
     #[cfg(test)]
     fn new(x: &'a Parts<'a>, bad: &'a HashMap<Value, Why>) -> Self {
@@ -6799,6 +6834,10 @@ impl<'a> Lower<'a> {
         }
         let r = match &inst.fields {
             Fields::Sop { .. } => self.sop(inst),
+            Fields::Sopp { imm } if name.starts_with("s_waitcnt") || name == "s_wait_idle" => {
+                self.waitcnt_fence(name, *imm);
+                Ok(())
+            }
             Fields::Sopp { .. } if name == "s_barrier" && self.no_barrier.contains(&b) => Ok(()),
             Fields::Sopp { .. } if name == "s_barrier" => {
                 // Thread-group sync with a shared-memory fence, and a UAV
@@ -6876,6 +6915,18 @@ impl<'a> Lower<'a> {
                 Ok(())
             }
         }
+    }
+
+    /// DXIL has no per-wave wait counter. Preserve only the memory domains
+    /// the native counter actually waits for, without adding a group rendezvous.
+    fn waitcnt_fence(&mut self, name: &str, imm: u16) {
+        let requested = waitcnt_memory_flags(name, imm);
+        let mode = waitcnt_barrier_mode(self.x.native.stage, requested);
+        if mode == 0 {
+            return;
+        }
+        let (mode, void) = (self.s.m.i32(mode), self.s.t.void);
+        self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
     }
 
     /// Writes to buffers made before are seen, by every group, before those made after.
@@ -7020,7 +7071,7 @@ impl<'a> Lower<'a> {
         if matches!(
             name,
             "s_setreg_imm32_b32" | "s_setreg_b32" | "s_swappc_b64" | "s_version"
-        ) || name.starts_with("s_waitcnt")
+        )
         {
             // shortcut: the float MODE register is not modelled; s_swappc_b64 is the
             // vertex fetch call, whose results arrive as inputs.
