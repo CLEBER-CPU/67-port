@@ -1912,12 +1912,17 @@ mod tests {
     #[test]
     fn a_pipeline_made_ready_is_the_one_the_title_gets() {
         let graphics = || None;
-        let first = adopt(Pending::new(Vec::new(), graphics()));
-        let again = adopt(Pending::new(Vec::new(), graphics()));
+        let pending = || {
+            let mut p = Pending::new(Vec::new(), graphics());
+            p.key = "pipeline-made-ready-adoption-test".to_owned();
+            p
+        };
+        let first = adopt(pending());
+        let again = adopt(pending());
         assert!(!Arc::ptr_eq(&first, &again), "not on the early list: each its own");
         super::super::library::note_used(&first.key);
-        let ready = adopt(Pending::new(Vec::new(), graphics()));
-        let title = adopt(Pending::new(Vec::new(), graphics()));
+        let ready = adopt(pending());
+        let title = adopt(pending());
         assert!(Arc::ptr_eq(&ready, &title), "on the early list: one for its key");
     }
 
