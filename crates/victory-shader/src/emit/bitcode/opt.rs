@@ -7682,8 +7682,12 @@ mod tests {
             // Negative 3: UAV `buffer_load_dword` call between two reads keeps all 5 barriers.
             let mut neg_uav_load_words = rar_words.to_vec();
             neg_uav_load_words.splice(7..7, [0xE030_1000, 0x8002_0802]); // buffer_load_dword v8, v2, s[8:11], 0 offen
-            // Keep the resource read live: its value replaces the third output.
-            *neg_uav_load_words.last_mut().expect("third output store") = 0x8002_0802;
+            // Keep both resource and final LDS reads live: write the UAV value
+            // to a fourth output, leaving the original third output as v6.
+            neg_uav_load_words.extend_from_slice(&[
+                0xE070_1300,
+                0x8002_0802, // out[192 + t] = v8
+            ]);
 
             let hw = hw_host();
             let warp = Host::new(true).ok();
@@ -7764,7 +7768,11 @@ mod tests {
                             p,
                             &Dispatch {
                                 roots: vec![(0, Root::Constants(ud))],
-                                views: &[View::RawUav(192)],
+                                views: &[View::RawUav(if label == "neg_uav_load_between_reads" {
+                                    256
+                                } else {
+                                    192
+                                })],
                                 samplers: &[],
                                 groups: [1, 1, 1],
                             },
@@ -7778,9 +7786,8 @@ mod tests {
                     assert_eq!(outb, out0, "{label} ({host_name}): BARRIERS vs 0 mismatch");
                     assert_eq!(outa, out0, "{label} ({host_name}): ALL vs 0 mismatch");
                     if label == "neg_uav_load_between_reads" {
-                        // The third output carries the loaded UAV value; validate
-                        // the two LDS-derived outputs while comparing all outputs
-                        // across optimization modes above.
+                        // The fourth output carries the loaded UAV value;
+                        // the third output still keeps the final LDS read live.
                         for t in 0..64u32 {
                             let i = t as usize;
                             assert_eq!(
