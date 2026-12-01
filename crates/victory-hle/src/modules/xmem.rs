@@ -2561,14 +2561,18 @@ fn map_aliases_by_page(pages: &[(usize, Option<usize>)]) -> bool {
     // destination is changed, as one copy alone does ([`alias_as`]): a copy
     // that cannot serve one of them leaves every destination as it showed
     // it. A page an earlier range of the call maps (or unmaps) counts as it
-    // will be then.
+    // will be then. Hold only source views here: taking all of title memory
+    // would stall unrelated reads while a batch checks its sources.
     {
         let _busy = Busy::begin();
-        let _changing = victory_gpu::title_memory_remapping();
-        let physical = physical();
-        if let Some(from) = missing_source(pages, |page| physical.slice_at(page).is_some()) {
-            tracing::warn!(from = format_args!("{from:#x}"), "a page-mapping copy from a page that is not mapped: nothing changed");
-            return false;
+        let sources: Vec<(usize, usize)> =
+            pages.iter().filter_map(|&(_, from)| from.map(|from| (from, PAGE))).collect();
+        if !sources.is_empty() {
+            let (_changing, physical) = remapping_and_views(&sources);
+            if let Some(from) = missing_source(pages, |page| physical.slice_at(page).is_some()) {
+                tracing::warn!(from = format_args!("{from:#x}"), "a page-mapping copy from a page that is not mapped: nothing changed");
+                return false;
+            }
         }
     }
     let mut ok = true;
