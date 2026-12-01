@@ -1714,16 +1714,36 @@ mod tests {
         assert!(loose_metadata(&v2).is_err());
     }
 
-    /// One the title handed over (0x118 bytes, a 0x60-dword compute program).
+    /// Synthetic version 0x403 metadata: four resources, three declarations,
+    /// and a terminal hash record. No title-provided bytes are embedded.
     #[test]
     fn loose_metadata_reads_version_0x403() {
-        const HEX: &str = "030400000401000060000000000000000000000040040400410000000104000000000000030000000000000004000b00ffffffff000000004100000000030000000000000a0100000400000008040000ffffffff00000000410000000303000008000000170000000400000008040000ffffffff000000004100000002030000100000001b0000000000000004040000ffffffff000000004200000000000000010007000a0100000100000000000000ffffffff00000000420000000000000001010700170000000100000000000000ffffffff00000000420000000000000001020d001b0000000100000000000000ffffffff0000000043000000bfce416ae648537f867adc1f5af0b6fd000000000000000000000000";
-        let meta: Vec<u8> =
-            (0..HEX.len()).step_by(2).map(|i| u8::from_str_radix(&HEX[i..i + 2], 16).unwrap()).collect();
+        let mut meta = vec![0u8; FSPX_RECORDS];
+        meta[0..4].copy_from_slice(&0x403u32.to_le_bytes());
+        meta[8..12].copy_from_slice(&0x60u32.to_le_bytes());
+        meta[0x14..0x18].copy_from_slice(&[0x40, 4, 4, 0]);
+        for item in [
+            record(0x41, 1, 4, 0, 3, 4, 11, 0),
+            record(0x41, 0, 3, 0, 0x10, 8, 4, 1),
+            record(0x41, 3, 3, 8, 0x17, 8, 4, 2),
+            record(0x41, 2, 3, 16, 0x1b, 4, 4, 3),
+            record(0x42, 0, 0, 0, 0, 0, 0, 0),
+            record(0x42, 0, 0, 0, 0, 0, 0, 0),
+            record(0x42, 0, 0, 0, 0, 0, 0, 0),
+            record(0x43, 0, 0, 0, 0, 0, 0, 0),
+        ] {
+            meta.extend_from_slice(&item);
+        }
+        let size = (meta.len() - 0x14) as u32;
+        meta[4..8].copy_from_slice(&size.to_le_bytes());
+
         let m = loose_metadata(&meta).unwrap();
         assert_eq!((m.version, m.code_dwords, m.used.len()), (0x403, 0x60, 4));
-        assert_eq!(m.used.iter().map(|u| u.kind).collect::<Vec<_>>(),
-            [ResourceType::Sampler, ResourceType::Srv, ResourceType::Uav, ResourceType::Cbv]);
+        assert_eq!(m.layout.len(), 3);
+        assert_eq!(
+            m.used.iter().map(|u| u.kind).collect::<Vec<_>>(),
+            [ResourceType::Sampler, ResourceType::Srv, ResourceType::Uav, ResourceType::Cbv]
+        );
     }
 
     #[test]
