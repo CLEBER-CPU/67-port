@@ -2089,6 +2089,9 @@ impl Module {
                                         {
                                             repl[i as usize] = Some(first);
                                             changed = true;
+                                            // Reusing the loaded value does not erase the
+                                            // memory read from the barrier analysis.
+                                            barriers.on_load(root);
                                             continue;
                                         }
                                         unknown_loads.insert(ptr, V::Inst(i));
