@@ -2237,6 +2237,9 @@ impl Module {
                                 if let Some(&first) = read_mem.get(&key) {
                                     repl[i as usize] = Some(first);
                                     changed = true;
+                                    // Reusing a resource read does not make it disappear
+                                    // from the barrier analysis.
+                                    barriers.reset();
                                     continue;
                                 }
                                 read_mem.insert(key, V::Inst(i));
