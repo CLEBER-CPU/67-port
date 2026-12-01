@@ -1654,11 +1654,10 @@ fn next(screens_only: bool, asked_only: bool) -> Arc<Pending> {
 }
 
 /// How many workers make pipelines: `asked` (`VICTORY_PIPELINE_WORKERS`, 1 to
-/// 64), else three quarters of the logical processors, 2 to 24. They run below
-/// the title's own threads, and a cold cache queues hundreds at once. The
-/// driver compiles each pipeline on one thread, so after a translator change
-/// thousands of compute pipelines wait on the workers; with a warm library
-/// they sit idle (two thirds, at most 16, before).
+/// 64), else three quarters of the logical processors, 2 to 24 (2 to 3 on
+/// limited-RAM hosts). They run below the title's own threads, and a cold
+/// cache queues hundreds at once. On limited-RAM hosts, fewer concurrent
+/// compilers leave memory for the title and its GPU resource uploads.
 fn worker_count(asked: Option<usize>, processors: usize) -> usize {
     worker_count_for(asked, processors, false)
 }
@@ -1666,7 +1665,7 @@ fn worker_count(asked: Option<usize>, processors: usize) -> usize {
 fn worker_count_for(asked: Option<usize>, processors: usize, limited_ram: bool) -> usize {
     match asked {
         Some(n) => n.clamp(1, 64),
-        None if limited_ram => (processors * 3 / 4).clamp(2, 8),
+        None if limited_ram => (processors / 4).clamp(2, 3),
         None => (processors * 3 / 4).clamp(2, 24),
     }
 }
@@ -1950,9 +1949,10 @@ mod tests {
         assert_eq!(worker_count(None, 64), 24);
         assert_eq!(worker_count(Some(0), 24), 1);
         assert_eq!(worker_count(Some(20), 24), 20);
-        assert_eq!(worker_count_for(None, 8, true), 6);
-        assert_eq!(worker_count_for(None, 16, true), 8);
-        assert_eq!(worker_count_for(None, 24, true), 8);
+        assert_eq!(worker_count_for(None, 8, true), 2);
+        assert_eq!(worker_count_for(None, 12, true), 3);
+        assert_eq!(worker_count_for(None, 16, true), 3);
+        assert_eq!(worker_count_for(None, 24, true), 3);
         assert_eq!(worker_count_for(Some(12), 8, true), 12);
     }
 
