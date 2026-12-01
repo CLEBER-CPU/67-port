@@ -1648,6 +1648,8 @@ mod tests {
             Plain::WRITE64 as u64,
             Plain::WAIT_VALUE as u64,
             Plain::WAIT_VALUE64 as u64,
+            Plain::BEGIN_QUERY as u64,
+            Plain::END_QUERY as u64,
             RESET,
             CLOSE,
             UPLOAD,
