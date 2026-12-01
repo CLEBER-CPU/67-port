@@ -72,6 +72,10 @@
 *.7z
 *.rar
 
+# Local benchmark captures and diagnostic logs stay outside the repository
+*.csv
+*.log
+
 # Editor / OS noise
 .vs/
 .idea/
