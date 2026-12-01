@@ -109,9 +109,6 @@ pub(crate) struct Lowered {
     pub cmp_preds: Vec<u8>,
     #[cfg(test)]
     pub selects: usize,
-    /// Each loop's iteration limit, by header in block order.
-    #[cfg(test)]
-    pub loop_caps: Vec<u32>,
 }
 
 pub(crate) struct Parts<'a> {
@@ -609,8 +606,6 @@ struct Lower<'a> {
     /// Loop headers whose trip count the program fixes, with that count
     /// ([`trips::constant_trip`]): above the stage's cap, it is theirs.
     trips: HashMap<usize, u32>,
-    #[cfg(test)]
-    loop_caps: Vec<u32>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
     /// Mesh loops whose latches jump back unconditionally and stop at the
@@ -1896,8 +1891,6 @@ impl<'a> Lower<'a> {
             particle_source_scale: None,
             counters: HashMap::new(),
             trips: HashMap::new(),
-            #[cfg(test)]
-            loop_caps: Vec::new(),
             abort: None,
             exit_caps: HashMap::new(),
             half_meet,
@@ -2762,8 +2755,6 @@ impl<'a> Lower<'a> {
             cmp_preds: self.s.m.cmp_preds(),
             #[cfg(test)]
             selects: self.s.m.select_count(),
-            #[cfg(test)]
-            loop_caps: self.loop_caps,
             dxil: self.s.finish(),
             user_data,
             samplers: self.samplers,
@@ -14788,8 +14779,6 @@ impl<'a> Lower<'a> {
             {
                 self.trips.insert(h, n);
             }
-            #[cfg(test)]
-            self.loop_caps.push(self.loop_cap(h));
         }
     }
 
