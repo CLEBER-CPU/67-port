@@ -869,7 +869,7 @@ fn a_compare_mask_join_after_a_lane_branch_names_the_branch_to_widen() {
     lower::take_needs();
     let per_lane = lowered(&native, &p, &HashSet::new());
     assert!(
-        matches!(&per_lane, Err(ShaderError::Unsupported { what, .. }) if *what == "a lane mask read as data"),
+        matches!(&per_lane, Err(ShaderError::Unsupported { what, .. }) if *what == lower::MASK_ELSEWHERE),
         "the lane-wise form must reject a stale mask on skipped lanes: {:?}",
         per_lane.err()
     );
