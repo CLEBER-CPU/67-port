@@ -836,7 +836,7 @@ fn a_compare_mask_join_after_a_lane_branch_names_the_branch_to_widen() {
         0x7D88_0C01, // v_cmp_gt_u32 vcc_lo, s1, v6: compare only in the branch
         0xBEFE_040C, // s_mov_b64 exec, s[12:13]
         0xBE94_036A, // s_mov_b32 s20, vcc_lo: read the joined mask
-        0x8714_1415, // s_and_b32 s21, s20, s20: carry the mask through another SOP
+        0x8714_6A15, // s_and_b32 s21, s20, vcc_lo: intersect the carried mask again
         0x7E00_0215, // v_mov_b32 v0, s21: read the derived mask as data
         0x38 << 26 | 0x1C << 18,
         0x80 << 24 | 2 << 16, // buffer_store_dword v0, off, s[8:11], 0
