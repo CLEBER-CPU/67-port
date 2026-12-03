@@ -232,12 +232,15 @@ impl CompareJoins {
         }
         match self.defs.get(&value) {
             Some((b, Def::Compare)) if region[*b] => out.push(*b),
-            Some((b, Def::MaskOp(args))) if region[*b] => {
+            // The value being read may itself be a phi or a scalar mask operation
+            // after the divergent region. Follow its data dependencies regardless
+            // of the current block; only the compare definition must lie in region.
+            Some((_, Def::MaskOp(args))) => {
                 for &arg in args {
                     self.collect_compares(p, region, arg, seen, out);
                 }
             }
-            Some((b, Def::Join(i))) if region[*b] => {
+            Some((b, Def::Join(i))) => {
                 for &arg in &p.blocks[*b].phis[*i].args {
                     self.collect_compares(p, region, arg, seen, out);
                 }
