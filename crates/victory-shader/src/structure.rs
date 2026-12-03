@@ -2077,7 +2077,7 @@ mod tests {
                 0x7D84_0080, // synthetic VOPC compare into VCC
                 0x8704_6A04, // s_and_b32 s4, s4, vcc_lo
                 0x876A_047E, // s_and_b32 vcc_lo, exec_lo, s4
-                0xBF87_FFFA, // s_cbranch_vccnz back to the first compare
+                0xBF87_0000, // s_cbranch_vccnz to the end block
                 S_ENDPGM,
             ],
             false,
