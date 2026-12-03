@@ -92,6 +92,99 @@ fn lane_regions_of(st: &Structured, group: bool) -> Option<Vec<(usize, Vec<bool>
     control_regions(st, !group)
 }
 
+/// Joins of a compare's mask past a per-lane branch: the branch regions and
+/// the definitions that can carry a compare mask into a later phi.
+pub(super) struct CompareJoins {
+    regions: HashMap<usize, Vec<bool>>,
+    defs: HashMap<Value, (usize, Def)>,
+}
+
+#[derive(Clone, Copy)]
+enum Def {
+    Join(usize),
+    Compare,
+    Other,
+}
+
+impl CompareJoins {
+    /// Returns None when the CFG has an indirect exit and its lane regions
+    /// cannot be established safely.
+    pub(super) fn new(p: &Program, st: &Structured) -> Option<Self> {
+        let regions = lane_regions(st)?.into_iter().collect();
+        let mut defs = HashMap::new();
+        for (b, block) in p.blocks.iter().enumerate() {
+            for (i, phi) in block.phis.iter().enumerate() {
+                defs.insert(phi.value, (b, Def::Join(i)));
+            }
+            for inst in &block.insts {
+                let name = inst.name();
+                let def = if name.starts_with("v_cmp_") && !name.starts_with("v_cmpx_") {
+                    Def::Compare
+                } else {
+                    Def::Other
+                };
+                for &(_, v) in &inst.writes {
+                    defs.insert(v, (b, def));
+                }
+            }
+        }
+        Some(Self { regions, defs })
+    }
+
+    /// Finds branches whose skipped lanes would carry the previous mask value
+    /// instead of the zero bits written by a compare that ran in the region.
+    /// Those branches must be widened, or the per-lane fallback must be used.
+    pub(super) fn skipped(
+        &self,
+        p: &Program,
+        b: usize,
+        i: usize,
+        skip_bits: Option<&[Bool]>,
+    ) -> Vec<usize> {
+        let block = &p.blocks[b];
+        let phi = &block.phis[i];
+        let mut out = Vec::new();
+        for (n, &q) in block.preds.iter().enumerate() {
+            if skip_bits.is_some_and(|bits| bits.get(n) == Some(&Bool::FALSE)) {
+                continue;
+            }
+            let Some(region) = self.regions.get(&q).filter(|region| !region[b]) else {
+                continue;
+            };
+            for (m, &r) in block.preds.iter().enumerate() {
+                if region[r]
+                    && phi.args[m] != phi.args[n]
+                    && self.compare_in(p, region, phi.args[m], &mut HashSet::new())
+                    && !out.contains(&r)
+                {
+                    out.push(r);
+                }
+            }
+        }
+        out
+    }
+
+    fn compare_in(
+        &self,
+        p: &Program,
+        region: &[bool],
+        v: Value,
+        seen: &mut HashSet<Value>,
+    ) -> bool {
+        if !seen.insert(v) {
+            return false;
+        }
+        match self.defs.get(&v) {
+            Some(&(b, Def::Compare)) => region[b],
+            Some(&(b, Def::Join(i))) if region[b] => p.blocks[b].phis[i]
+                .args
+                .iter()
+                .any(|&a| self.compare_in(p, region, a, seen)),
+            _ => false,
+        }
+    }
+}
+
 /// Blocks every thread of the group reaches: not inside any branch, wave-wide ones included.
 /// A wave-wide branch is uniform for one console wave and not for the other wave of a group.
 pub(super) fn every_thread_blocks(st: &Structured) -> Option<Vec<bool>> {

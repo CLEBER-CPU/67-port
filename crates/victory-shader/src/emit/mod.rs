@@ -1231,7 +1231,7 @@ fn emit_strict(
             let again = widen(c, native, p, std::env::var_os("VICTORY_WAVE_WHY").is_some(), WidenMode::All, false);
             match again {
                 Ok(_) => again,
-                Err(_) => emit_program(c, native, p, st, io, res),
+                Err(_) => lower::with_per_lane_compare_joins(|| emit_program(c, native, p, st, io, res)),
             }
         }
         other => other,
