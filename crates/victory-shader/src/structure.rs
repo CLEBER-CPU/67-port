@@ -724,8 +724,23 @@ impl<'a> Lanes<'a> {
                     self.active.insert(phi.value);
                 }
             }
-            // EXEC where known in this block (read or written so far).
+            // The first read before any write also tells us which EXEC was
+            // already in force for earlier scalar mask operations. They do not
+            // necessarily read EXEC themselves, but their results can still be
+            // subsets of it and therefore safe to read as lane-mask data.
+            // A write without a preceding read hides the entry EXEC, so stay
+            // conservative in that case.
             let mut now = None;
+            for inst in &p.blocks[b].insts {
+                if self.key(|r| inst.read(r), EXEC).is_some() {
+                    now = Some(self.exec(inst));
+                    break;
+                }
+                if self.key(|r| inst.write(r), EXEC).is_some() {
+                    break;
+                }
+            }
+            // Keep tracking EXEC as it is read or written through the block.
             for (i, inst) in p.blocks[b].insts.iter().enumerate() {
                 if inst.read(Reg::S(EXEC)).is_some() {
                     let e = self.exec(inst);
@@ -2013,4 +2028,74 @@ mod tests {
             "{edges:?}"
         );
     }
+
+    #[test]
+    fn exec_intersection_after_scalar_mask_operations_is_active() {
+        let p = build(
+            &[
+                0xD4C5_0004, // synthetic VOP3 compare into s4
+                0x0002_7804, // sources: s4 and v60
+                0x7D84_0080, // synthetic VOPC compare into VCC
+                0x8704_6A04, // s_and_b32 s4, s4, vcc_lo
+                0x876A_047E, // s_and_b32 vcc_lo, exec_lo, s4
+                S_ENDPGM,
+            ],
+            false,
+        );
+        let insts: Vec<_> = p.blocks.iter().flat_map(|b| &b.insts).collect();
+        let intermediate = insts
+            .iter()
+            .find(|i| i.name() == "s_and_b32" && i.write(Reg::S(4)).is_some())
+            .expect("intermediate s4 mask")
+            .write(Reg::S(4))
+            .unwrap();
+        let final_mask = insts
+            .iter()
+            .find(|i| i.name() == "s_and_b32" && i.write(Reg::S(VCC)).is_some())
+            .expect("EXEC intersection into VCC")
+            .write(Reg::S(VCC))
+            .unwrap();
+        let s = structure(&p).unwrap();
+        assert!(s.masks.contains_key(&intermediate), "intermediate mask was lost");
+        assert!(
+            s.active.contains(&intermediate),
+            "the first later EXEC read must establish the entry mask for earlier scalar operations"
+        );
+        assert!(s.masks.contains_key(&final_mask), "EXEC intersection was not tracked");
+        assert!(
+            s.active.contains(&final_mask),
+            "EXEC intersection was not recognized as active"
+        );
+    }
+
+    #[test]
+    fn exec_intersection_drives_a_vcc_wave_branch() {
+        let p = build(
+            &[
+                0xD4C5_0004, // synthetic VOP3 compare into s4
+                0x0002_7804, // sources: s4 and v60
+                0x7D84_0080, // synthetic VOPC compare into VCC
+                0x8704_6A04, // s_and_b32 s4, s4, vcc_lo
+                0x876A_047E, // s_and_b32 vcc_lo, exec_lo, s4
+                0xBF87_FFFA, // s_cbranch_vccnz back to the first compare
+                S_ENDPGM,
+            ],
+            false,
+        );
+        let insts: Vec<_> = p.blocks.iter().flat_map(|b| &b.insts).collect();
+        let final_mask = insts
+            .iter()
+            .find(|i| i.name() == "s_and_b32" && i.write(Reg::S(VCC)).is_some())
+            .expect("EXEC intersection into VCC")
+            .write(Reg::S(VCC))
+            .unwrap();
+        let s = structure(&p).unwrap();
+        assert!(s.active.contains(&final_mask), "branch mask is not active");
+        let branch = p.blocks.iter().position(|b| {
+            b.insts.last().is_some_and(|i| i.name() == "s_cbranch_vccnz")
+        }).expect("VCC wave branch block");
+        assert_eq!(s.wave_any[branch], Some(true));
+        assert!(matches!(s.exits[branch], LaneExit::Branch { .. }));
+    }
+
 }
