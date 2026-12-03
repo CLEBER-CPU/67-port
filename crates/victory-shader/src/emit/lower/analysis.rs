@@ -112,9 +112,11 @@ enum Def {
 /// Whether an SOP preserves or combines lane-mask bits. Keep this in step
 /// with the operations understood by `structure::sop`; arithmetic SOPs must
 /// not turn an ordinary scalar into a compare-mask dependency.
-fn lane_mask_sop(name: &str, wave64: bool) -> bool {
-    let width = if wave64 { "_b64" } else { "_b32" };
-    let Some(op) = name.strip_prefix("s_").and_then(|n| n.strip_suffix(width)) else {
+fn lane_mask_sop(name: &str) -> bool {
+    let Some(op) = name
+        .strip_prefix("s_")
+        .and_then(|n| n.strip_suffix("_b32").or_else(|| n.strip_suffix("_b64")))
+    else {
         return false;
     };
     let op = op
@@ -143,7 +145,7 @@ impl CompareJoins {
                 let def = if name.starts_with("v_cmp_") && !name.starts_with("v_cmpx_") {
                     Def::Compare
                 } else if let Fields::Sop { src, .. } = &inst.fields
-                    && lane_mask_sop(name, p.wave64)
+                    && lane_mask_sop(name)
                 {
                     let masks: Vec<Value> = src
                         .iter()
