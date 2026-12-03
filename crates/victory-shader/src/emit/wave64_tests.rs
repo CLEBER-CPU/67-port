@@ -823,6 +823,51 @@ fn a_lane_mask_joined_with_a_number_is_read_as_the_number_it_is() {
     eprintln!("ran on the hardware device: the mask's bits, or the number");
 }
 
+/// A compare inside a divergent lane branch writes a new VCC mask only on the
+/// lanes that enter. Its mask is then joined with the old VCC and read as a scalar
+/// after EXEC is restored. The branch around the compare must be widened so that
+/// the skipped lanes receive the compare's zero bits, not the old VCC value.
+#[test]
+fn a_compare_mask_join_after_a_lane_branch_names_the_branch_to_widen() {
+    let words = [
+        0x7D88_0000, // v_cmp_gt_u32 vcc_lo, s0, v0: outer lane mask
+        0xBE8C_246A, // s_and_saveexec_b64 s[12:13], vcc
+        0xBF88_0001, // s_cbranch_execz to EXEC restore
+        0x7D88_0C01, // v_cmp_gt_u32 vcc_lo, s1, v6: compare only in the branch
+        0xBEFE_040C, // s_mov_b64 exec, s[12:13]
+        0xBE94_036A, // s_mov_b32 s20, vcc_lo: read the joined mask as data
+    ];
+    let native = native_of(&words, false, 32);
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let branch = branches_of(&p, "s_cbranch_execz")
+        .into_iter()
+        .next()
+        .expect("the divergent skip branch");
+
+    lower::take_needs();
+    let per_lane = lowered(&native, &p, &HashSet::new());
+    assert!(
+        matches!(&per_lane, Err(ShaderError::Unsupported { what, .. }) if *what == "a lane mask read as data"),
+        "the lane-wise form must reject a stale mask on skipped lanes: {:?}",
+        per_lane.err()
+    );
+
+    let st = structure::structure(&p).expect("structure");
+    let needs = lower::take_needs();
+    assert_eq!(
+        lower::branches_around(&st, &needs),
+        Some(vec![branch]),
+        "the compare's divergent region is the branch that must be widened"
+    );
+
+    let shader = lowered(&native, &p, &HashSet::from([branch]))
+        .expect("the widened compare-mask join must lower");
+    if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        let mut copy = shader.dxil.clone();
+        v.validate(&mut copy).expect("DXIL validation failed");
+    }
+}
+
 /// A 32-lane console wave. `if (t < s0) { ... SCC = (s1 == 7) }` and a branch on SCC after
 /// the join: the skip brings the SCC of `s_and_saveexec` ("some lane is left") along
 /// (`rtdirectionalshadows:CS_RTShadowTrace32HQ_TiledFarOnly`, 0x360-0x39c). On the console
