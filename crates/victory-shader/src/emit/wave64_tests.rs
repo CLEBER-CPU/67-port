@@ -823,7 +823,7 @@ fn a_lane_mask_joined_with_a_number_is_read_as_the_number_it_is() {
     eprintln!("ran on the hardware device: the mask's bits, or the number");
 }
 
-/// A compare inside a divergent lane branch writes a new VCC mask only on the
+/// A compare inside a divergent lane branch writes a new VCC mask. Scalar SOPs then carry it to the data read.
 /// lanes that enter. Its mask is then joined with the old VCC and read as a scalar
 /// after EXEC is restored. The branch around the compare must be widened so that
 /// the skipped lanes receive the compare's zero bits, not the old VCC value.
@@ -835,8 +835,9 @@ fn a_compare_mask_join_after_a_lane_branch_names_the_branch_to_widen() {
         0xBF88_0001, // s_cbranch_execz to EXEC restore
         0x7D88_0C01, // v_cmp_gt_u32 vcc_lo, s1, v6: compare only in the branch
         0xBEFE_040C, // s_mov_b64 exec, s[12:13]
-        0xBE94_036A, // s_mov_b32 s20, vcc_lo: read the joined mask as data
-        0x7E00_0214, // v_mov_b32 v0, s20
+        0xBE94_036A, // s_mov_b32 s20, vcc_lo: read the joined mask
+        0x8714_1415, // s_and_b32 s21, s20, s20: carry the mask through another SOP
+        0x7E00_0215, // v_mov_b32 v0, s21: read the derived mask as data
         0x38 << 26 | 0x1C << 18,
         0x80 << 24 | 2 << 16, // buffer_store_dword v0, off, s[8:11], 0
     ];
@@ -853,8 +854,7 @@ fn a_compare_mask_join_after_a_lane_branch_names_the_branch_to_widen() {
         .enumerate()
         .find_map(|(b, block)| {
             block.insts.iter().find_map(|inst| {
-                inst.write(ir::Reg::S(20))
-                    .and_then(|_| inst.read(ir::Reg::S(ir::VCC)).map(|v| (b, v)))
+                inst.read(ir::Reg::S(21)).map(|v| (b, v))
             })
         })
         .expect("VCC scalar read");
