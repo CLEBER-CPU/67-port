@@ -137,7 +137,7 @@ impl CompareJoins {
                     Def::Other
                 };
                 for &(_, v) in &inst.writes {
-                    defs.insert(v, def.clone());
+                    defs.insert(v, (b, def.clone()));
                 }
             }
         }
