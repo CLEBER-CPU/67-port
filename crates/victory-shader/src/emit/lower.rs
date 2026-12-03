@@ -21,6 +21,16 @@ use crate::native::{HwStage, NativeProgram, ResourceType, RootType, StageIo, Usa
 use crate::resource::{Address, CODE, MEMORY, Resources, Role, Site, Source};
 use crate::structure::{Atom, Bool, LaneExit, Structured};
 
+#[cfg(test)]
+pub(super) fn compare_widen_branches_for_test(
+    p: &Program,
+    st: &Structured,
+    value: Value,
+    consumer: usize,
+) -> Option<Vec<usize>> {
+    CompareJoins::new(p, st).map(|joins| joins.skipped_value(p, value, consumer))
+}
+
 #[path = "descriptor_data.rs"]
 mod descriptor_data;
 
