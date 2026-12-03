@@ -4113,6 +4113,19 @@ impl<'a> Lower<'a> {
         let whole = self.exchange.is_some() && !self.local && made.is_none_or(|b| self.all_lanes(b))
             || self.every_lane.as_ref().is_some_and(|all| made.is_none_or(|b| all.get(b).copied().unwrap_or(false)));
         if !self.x.st.active.contains(&lo) && !whole {
+            // A compare inside a lane-divergent region writes zero bits for
+            // lanes that EXEC excluded. If those lanes later read the result
+            // as a number, widen the branch that contains the compare instead
+            // of failing early with MASK_ELSEWHERE.
+            if self.compare_zeros()
+                && let Some(joins) = CompareJoins::new(self.x.p, self.x.st)
+            {
+                let compares = joins.skipped_value(self.x.p, lo, self.cur_ir);
+                if !compares.is_empty() {
+                    compares.into_iter().for_each(need);
+                    return Err(LANE_MASK);
+                }
+            }
             if self.exchange.is_some() && !self.local {
                 need(made.unwrap_or(0));
             }
