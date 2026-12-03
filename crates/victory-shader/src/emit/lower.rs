@@ -4101,6 +4101,13 @@ impl<'a> Lower<'a> {
     /// A dword of a lane mask as a number: the ballot of the lanes' bits,
     /// taken in the block that writes the mask (see [`MaskData`]).
     fn mask_dword(&mut self, v: Value) -> Result<V, Why> {
+        let at = self.cur_ir;
+        self.mask_dword_at(v, at)
+    }
+
+    /// As `mask_dword`, with the IR block that consumes a phi input. During
+    /// `fill_phis`, `cur_ir` no longer names the phi's merge block.
+    fn mask_dword_at(&mut self, v: Value, at_ir: usize) -> Result<V, Why> {
         let (lo, high) = match self.x.st.highs.get(&v) {
             Some(&lo) => (lo, true),
             None => (v, false),
@@ -4120,7 +4127,7 @@ impl<'a> Lower<'a> {
             if self.compare_zeros()
                 && let Some(joins) = CompareJoins::new(self.x.p, self.x.st)
             {
-                let compares = joins.skipped_value(self.x.p, lo, self.cur_ir);
+                let compares = joins.skipped_value(self.x.p, lo, at_ir);
                 if !compares.is_empty() {
                     compares.into_iter().for_each(need);
                     return Err(LANE_MASK);
@@ -15024,7 +15031,7 @@ impl<'a> Lower<'a> {
                             && self.mask_data == MaskData::Console
                             && (st.masks.contains_key(&arg) || st.highs.contains_key(&arg)) =>
                     {
-                        match self.mask_dword(arg) {
+                        match self.mask_dword_at(arg, b) {
                             Ok(x) => x,
                             Err(why) => return Err(Stop::Retry(phi.value, why)),
                         }
