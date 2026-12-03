@@ -130,7 +130,13 @@ impl CompareJoins {
                             Operand::Scalar { code, .. } if code != NULL => inst.read(Reg::S(code)),
                             _ => None,
                         })
-                        .filter(|v| st.masks.contains_key(v) || st.highs.contains_key(v))
+                        .filter(|v| {
+                            st.masks.contains_key(v)
+                                || st.highs.contains_key(v)
+                                // A prior scalar mask SOP may carry this value even when
+                                // structure analysis does not keep a separate mask entry for it.
+                                || matches!(defs.get(v), Some((_, Def::MaskOp(_))))
+                        })
                         .collect();
                     if masks.is_empty() { Def::Other } else { Def::MaskOp(masks) }
                 } else {
