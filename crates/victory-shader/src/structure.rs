@@ -732,11 +732,11 @@ impl<'a> Lanes<'a> {
             // conservative in that case.
             let mut now = None;
             for inst in &p.blocks[b].insts {
-                if self.key(|r| inst.read(r), EXEC).is_some() {
+                if inst.read(Reg::S(EXEC)).is_some() {
                     now = Some(self.exec(inst));
                     break;
                 }
-                if self.key(|r| inst.write(r), EXEC).is_some() {
+                if inst.write(Reg::S(EXEC)).is_some() {
                     break;
                 }
             }
