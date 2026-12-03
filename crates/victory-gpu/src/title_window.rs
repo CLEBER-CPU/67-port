@@ -26,7 +26,7 @@ pub fn allocating() -> RwLockReadGuard<'static, ()> {
 fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("VICTORY_DLSS_WINDOW_HOLD").is_none_or(|v| v.trim() != "0")
+        std::env::var("VICTORY_DLSS_WINDOW_HOLD").map_or(true, |v| v.trim() != "0")
     })
 }
 
