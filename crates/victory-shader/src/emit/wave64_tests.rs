@@ -846,6 +846,25 @@ fn a_compare_mask_join_after_a_lane_branch_names_the_branch_to_widen() {
         .into_iter()
         .next()
         .expect("the divergent skip branch");
+    let st = structure::structure(&p).expect("structure");
+    let (consumer, mask_value) = p
+        .blocks
+        .iter()
+        .enumerate()
+        .find_map(|(b, block)| {
+            block.insts.iter().find_map(|inst| {
+                inst.write(Reg::S(20))
+                    .and_then(|_| inst.read(Reg::S(VCC)).map(|v| (b, v)))
+            })
+        })
+        .expect("VCC scalar read");
+    let detected = lower::compare_widen_branches_for_test(&p, &st, mask_value, consumer);
+    assert_eq!(
+        detected,
+        Some(vec![branch]),
+        "compare-derived VCC read after divergent branch: consumer={consumer}, value={mask_value:?}, blocks={:?}",
+        p.blocks.iter().enumerate().map(|(b, block)| (b, block.offset, block.preds.clone(), block.insts.iter().map(|i| i.name()).collect::<Vec<_>>())).collect::<Vec<_>>()
+    );
 
     lower::take_needs();
     let per_lane = lowered(&native, &p, &HashSet::new());
@@ -855,7 +874,6 @@ fn a_compare_mask_join_after_a_lane_branch_names_the_branch_to_widen() {
         per_lane.err()
     );
 
-    let st = structure::structure(&p).expect("structure");
     let needs = lower::take_needs();
     assert_eq!(
         lower::branches_around(&st, &needs),
