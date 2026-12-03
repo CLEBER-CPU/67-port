@@ -103,7 +103,7 @@ fn reserve_free_runs() -> (Vec<usize>, usize) {
             VirtualQuery(
                 at as *const c_void,
                 &mut info,
-                size_of::<MEMORY_BASIC_INFORMATION>(),
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
             )
         };
         (n != 0).then_some((
@@ -193,7 +193,7 @@ mod tests {
                 VirtualQuery(
                     at as *const c_void,
                     &mut info,
-                    size_of::<MEMORY_BASIC_INFORMATION>(),
+                    std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
                 )
             };
             (n != 0).then_some((
