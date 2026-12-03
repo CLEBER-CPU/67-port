@@ -63,6 +63,10 @@ pub struct Bools {
     /// Reverse-postorder index of the block that defines each atom.
     born: Vec<usize>,
     ids: Map<Atom, u32>,
+    /// Cached answers from forced().
+    forced: Map<Bool, (u32, u32)>,
+    /// Forced literals in variable order.
+    forced_pool: Vec<(u32, bool)>,
     overflow: bool,
 }
 
@@ -98,6 +102,10 @@ impl Hasher for Fx {
 }
 
 const TERMINAL: u32 = u32::MAX;
+/// The answer from forced() when no lane satisfies the condition.
+const NONE: (u32, u32) = (u32::MAX, 0);
+/// Bound the cache; after this point, its tables start over.
+const MAX_FORCED: usize = 1 << 24;
 const MAX_NODES: usize = 1 << 21;
 /// Case splits [`Bools::meet`] makes before it gives up.
 const MAX_MEET: usize = 1 << 16;
@@ -124,6 +132,8 @@ impl Bools {
             atoms: Vec::new(),
             born: Vec::new(),
             ids: Map::default(),
+            forced: Map::default(),
+            forced_pool: Vec::new(),
             overflow: false,
         }
     }
@@ -391,6 +401,7 @@ impl Bools {
         r
     }
 
+    #[cfg(test)]
     fn restrict(&mut self, b: Bool, v: u32, value: bool, memo: &mut Map<Bool, Bool>) -> Bool {
         let (bv, lo, hi) = self.nodes[b.0 as usize];
         if bv == TERMINAL || bv > v {
@@ -409,18 +420,108 @@ impl Bools {
         r
     }
 
-    /// `b` with each atom that `known` decides replaced by its value.
-    fn given(&mut self, mut b: Bool, known: Bool) -> Bool {
-        for v in self.vars(b) {
-            let x = self.mk(v, Bool::FALSE, Bool::TRUE);
-            let nx = self.not(x);
-            if self.implies(known, x) {
-                b = self.restrict(b, v, true, &mut Map::default());
-            } else if self.implies(known, nx) {
-                b = self.restrict(b, v, false, &mut Map::default());
-            }
+    /// The literals that hold in every lane satisfying b, in variable order.
+    /// NONE when no lane satisfies b (it then decides every atom both ways).
+    fn forced(&mut self, b: Bool) -> (u32, u32) {
+        if b == Bool::FALSE {
+            return NONE;
         }
-        b
+        if b == Bool::TRUE {
+            return (0, 0);
+        }
+        if let Some(&r) = self.forced.get(&b) {
+            return r;
+        }
+        let (v, lo, hi) = self.nodes[b.0 as usize];
+        let (l, h) = (self.forced(lo), self.forced(hi));
+        let start = self.forced_pool.len();
+        // Variables below v are larger, so v itself sorts first and is on one side only.
+        match (l == NONE, h == NONE) {
+            (true, false) => {
+                self.forced_pool.push((v, true));
+                self.forced_pool.extend_from_within(h.0 as usize..(h.0 + h.1) as usize);
+            }
+            (false, true) => {
+                self.forced_pool.push((v, false));
+                self.forced_pool.extend_from_within(l.0 as usize..(l.0 + l.1) as usize);
+            }
+            (false, false) => {
+                // What both sides force.
+                let (mut i, mut j) = (l.0 as usize, h.0 as usize);
+                let (iend, jend) = (i + l.1 as usize, j + h.1 as usize);
+                while i < iend && j < jend {
+                    let (a, b) = (self.forced_pool[i], self.forced_pool[j]);
+                    match a.0.cmp(&b.0) {
+                        std::cmp::Ordering::Less => i += 1,
+                        std::cmp::Ordering::Greater => j += 1,
+                        std::cmp::Ordering::Equal => {
+                            if a.1 == b.1 {
+                                self.forced_pool.push(a);
+                            }
+                            i += 1;
+                            j += 1;
+                        }
+                    }
+                }
+            }
+            (true, true) => return NONE,
+        }
+        let r = (start as u32, (self.forced_pool.len() - start) as u32);
+        self.forced.insert(b, r);
+        r
+    }
+
+    /// Restrict b using the cached forced literals in forced_pool.
+    fn restrict_forced(
+        &mut self,
+        b: Bool,
+        start: usize,
+        len: usize,
+        memo: &mut Map<Bool, Bool>,
+    ) -> Bool {
+        let (bv, lo, hi) = self.nodes[b.0 as usize];
+        if bv == TERMINAL || bv > self.forced_pool[start + len - 1].0 {
+            return b;
+        }
+        if let Some(&r) = memo.get(&b) {
+            return r;
+        }
+        let r = match self.forced_pool[start..start + len].binary_search_by_key(&bv, |l| l.0) {
+            Ok(k) => {
+                let child = if self.forced_pool[start + k].1 { hi } else { lo };
+                self.restrict_forced(child, start, len, memo)
+            }
+            Err(_) => {
+                let l = self.restrict_forced(lo, start, len, memo);
+                let h = self.restrict_forced(hi, start, len, memo);
+                self.mk(bv, l, h)
+            }
+        };
+        memo.insert(b, r);
+        r
+    }
+
+    /// b with every atom known decides replaced by its value.
+    fn given(&mut self, b: Bool, known: Bool) -> Bool {
+        if b == Bool::FALSE || b == Bool::TRUE {
+            return b;
+        }
+        if self.forced_pool.len() > MAX_FORCED {
+            self.forced.clear();
+            self.forced_pool.clear();
+        }
+        let (start, len) = self.forced(known);
+        if (start, len) == NONE {
+            let mut b = b;
+            while b != Bool::FALSE && b != Bool::TRUE {
+                b = self.nodes[b.0 as usize].2;
+            }
+            return b;
+        }
+        if len == 0 {
+            return b;
+        }
+        self.restrict_forced(b, start as usize, len as usize, &mut Map::default())
     }
 }
 
@@ -1638,6 +1739,98 @@ mod tests {
             "{none} {some} {gave_up}"
         );
         assert!(seen.none.len() > 100);
+    }
+
+    /// Reference implementation of given(): test each atom against known.
+    fn given_anew(b: &mut Bools, mut f: Bool, known: Bool) -> Bool {
+        for v in b.vars(f) {
+            let x = b.mk(v, Bool::FALSE, Bool::TRUE);
+            let nx = b.not(x);
+            if b.implies(known, x) {
+                f = b.restrict(f, v, true, &mut Map::default());
+            } else if b.implies(known, nx) {
+                f = b.restrict(f, v, false, &mut Map::default());
+            }
+        }
+        f
+    }
+
+    #[test]
+    fn given_as_the_forced_literals_of_what_is_known_gives_what_testing_each_atom_gave() {
+        let mut b = Bools::new();
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut random = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let atoms: Vec<Bool> = (0..10)
+            .map(|i| b.atom(Atom::Constant(i + 2), i as usize))
+            .collect();
+        let mut f = atoms.clone();
+        f.extend([Bool::FALSE, Bool::TRUE]);
+        for _ in 0..60 {
+            let (x, y) = (f[random(f.len())], f[random(f.len())]);
+            let made = match random(5) {
+                0 => b.and(x, y),
+                1 => b.or(x, y),
+                2 => b.xor(x, y),
+                3 => b.not(x),
+                _ => {
+                    let mut c = Bool::TRUE;
+                    for _ in 0..1 + random(4) {
+                        let a = atoms[random(atoms.len())];
+                        let lit = if random(2) == 0 { a } else { b.not(a) };
+                        c = b.and(c, lit);
+                    }
+                    b.and(c, x)
+                }
+            };
+            f.push(made);
+        }
+        let (mut changed, mut same, mut impossible, mut forced_some) = (0, 0, 0, 0);
+        for &known in &f {
+            let (start, len) = b.forced(known);
+            if (start, len) != NONE && len > 0 {
+                forced_some += 1;
+            }
+            for &x in &f {
+                let want = given_anew(&mut b, x, known);
+                assert_eq!(b.given(x, known), want, "{x:?} given {known:?}");
+                if known == Bool::FALSE {
+                    impossible += 1;
+                } else if want == x {
+                    same += 1;
+                } else {
+                    changed += 1;
+                }
+            }
+        }
+        for &known in &f {
+            let (start, len) = b.forced(known);
+            if (start, len) == NONE {
+                assert_eq!(known, Bool::FALSE);
+                continue;
+            }
+            let lits = b.forced_pool[start as usize..(start + len) as usize].to_vec();
+            for v in 0..b.atoms.len() as u32 {
+                let x = b.mk(v, Bool::FALSE, Bool::TRUE);
+                let nx = b.not(x);
+                let decided = match (b.implies(known, x), b.implies(known, nx)) {
+                    (true, _) => Some(true),
+                    (false, true) => Some(false),
+                    _ => None,
+                };
+                let listed = lits.iter().find(|l| l.0 == v).map(|l| l.1);
+                assert_eq!(listed, decided, "atom {v} of {known:?}");
+            }
+            assert!(lits.windows(2).all(|w| w[0].0 < w[1].0), "in variable order");
+        }
+        assert!(
+            changed > 100 && same > 100 && impossible > 10 && forced_some > 10,
+            "{changed} {same} {impossible} {forced_some}"
+        );
     }
 
     #[test]
