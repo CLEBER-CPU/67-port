@@ -853,8 +853,8 @@ fn a_compare_mask_join_after_a_lane_branch_names_the_branch_to_widen() {
         .enumerate()
         .find_map(|(b, block)| {
             block.insts.iter().find_map(|inst| {
-                inst.write(Reg::S(20))
-                    .and_then(|_| inst.read(Reg::S(VCC)).map(|v| (b, v)))
+                inst.write(ir::Reg::S(20))
+                    .and_then(|_| inst.read(ir::Reg::S(ir::VCC)).map(|v| (b, v)))
             })
         })
         .expect("VCC scalar read");
