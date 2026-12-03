@@ -99,10 +99,13 @@ pub(super) struct CompareJoins {
     defs: HashMap<Value, (usize, Def)>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Def {
     Join(usize),
     Compare,
+    /// A scalar lane-mask operation (AND/OR/XOR/MOV and related SOPs).
+    /// Its result can carry a compare mask through several SGPR operations.
+    MaskOp(Vec<Value>),
     Other,
 }
 
@@ -120,11 +123,21 @@ impl CompareJoins {
                 let name = inst.name();
                 let def = if name.starts_with("v_cmp_") && !name.starts_with("v_cmpx_") {
                     Def::Compare
+                } else if let Fields::Sop { src, .. } = &inst.fields {
+                    let masks: Vec<Value> = src
+                        .iter()
+                        .filter_map(|op| match *op {
+                            Operand::Scalar { code, .. } if code != NULL => inst.read(Reg::S(code)),
+                            _ => None,
+                        })
+                        .filter(|v| st.masks.contains_key(v) || st.highs.contains_key(v))
+                        .collect();
+                    if masks.is_empty() { Def::Other } else { Def::MaskOp(masks) }
                 } else {
                     Def::Other
                 };
                 for &(_, v) in &inst.writes {
-                    defs.insert(v, (b, def));
+                    defs.insert(v, def.clone());
                 }
             }
         }
@@ -175,12 +188,61 @@ impl CompareJoins {
             return false;
         }
         match self.defs.get(&v) {
-            Some(&(b, Def::Compare)) => region[b],
-            Some(&(b, Def::Join(i))) if region[b] => p.blocks[b].phis[i]
+            Some((b, Def::Compare)) => region[*b],
+            Some((b, Def::MaskOp(args))) if region[*b] => args
+                .iter()
+                .any(|&a| self.compare_in(p, region, a, seen)),
+            Some((b, Def::Join(i))) if region[*b] => p.blocks[*b].phis[*i]
                 .args
                 .iter()
                 .any(|&a| self.compare_in(p, region, a, seen)),
             _ => false,
+        }
+    }
+
+    /// Compare-derived masks that are read as data after leaving a lane branch.
+    /// Returns a block inside each such branch so the wave-wide retry can find it.
+    pub(super) fn skipped_value(&self, p: &Program, value: Value, at: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        for region in self.regions.values() {
+            if region.get(at).copied().unwrap_or(false) {
+                continue;
+            }
+            let mut compares = Vec::new();
+            self.collect_compares(p, region, value, &mut HashSet::new(), &mut compares);
+            for b in compares {
+                if !out.contains(&b) {
+                    out.push(b);
+                }
+            }
+        }
+        out
+    }
+
+    fn collect_compares(
+        &self,
+        p: &Program,
+        region: &[bool],
+        value: Value,
+        seen: &mut HashSet<Value>,
+        out: &mut Vec<usize>,
+    ) {
+        if !seen.insert(value) {
+            return;
+        }
+        match self.defs.get(&value) {
+            Some((b, Def::Compare)) if region[*b] => out.push(*b),
+            Some((b, Def::MaskOp(args))) if region[*b] => {
+                for &arg in args {
+                    self.collect_compares(p, region, arg, seen, out);
+                }
+            }
+            Some((b, Def::Join(i))) if region[*b] => {
+                for &arg in &p.blocks[*b].phis[*i].args {
+                    self.collect_compares(p, region, arg, seen, out);
+                }
+            }
+            _ => {}
         }
     }
 }
