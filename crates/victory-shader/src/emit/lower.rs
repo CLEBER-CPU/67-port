@@ -28,7 +28,9 @@ pub(super) fn compare_widen_branches_for_test(
     value: Value,
     consumer: usize,
 ) -> Option<Vec<usize>> {
-    CompareJoins::new(p, st).map(|joins| joins.skipped_value(p, value, consumer))
+    let joins = CompareJoins::new(p, st)?;
+    let needs = joins.skipped_value(p, value, consumer);
+    analysis::branches_around(st, &needs)
 }
 
 #[path = "descriptor_data.rs"]
