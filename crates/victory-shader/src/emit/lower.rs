@@ -14841,7 +14841,9 @@ impl<'a> Lower<'a> {
             && !LOCAL_ANY.get()
             && !PER_LANE_COMPARE_JOINS.get()
             && std::env::var_os("VICTORY_WAVE_WIDE").is_none_or(|v| v != "0")
-            && (!(self.x.native.wave64 && host_max_wave() == 32) || wave_wide_on())
+            && (!(self.x.native.wave64 && host_max_wave() == 32)
+                || std::env::var_os("VICTORY_WAVE_WIDE").is_some_and(|v| v == "1")
+                || !self.x.st.wide.is_empty())
     }
 
     fn fill_phis(&mut self) -> Result<(), Stop> {
