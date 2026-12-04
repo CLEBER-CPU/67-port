@@ -1532,7 +1532,16 @@ fn widens_exec(native: &NativeProgram) -> bool {
 /// VGPRs a host lane (past the 255 an NVIDIA thread has, so they spill) and walk the
 /// 64-lane union with both halves' work in every step: 13 to 124 ms a frame of card time
 /// indoors on an RTX 5070, where many lights meet many particles.
-const UNFOLDED_BY_DEFAULT: &[&str] = &["lightAtlas"];
+// Hair classification and hair-only shadow masks stay on the ordinary path by default.
+// Darner documented rectangular beard/hair patches when CS_HairTileClassify was
+ // folded; keep this pass out of automatic folding until the target game build is
+ // visually verified on the host GPU. Tiled shadow passes are also cheaper unfolded.
+const UNFOLDED_BY_DEFAULT: &[&str] = &[
+    "lightAtlas",
+    "CS_ShadowRenderTiled",
+    "CS_GenerateShadowMasks_HairOnly",
+    "CS_HairTileClassify",
+];
 
 fn fold_named(c: &Container) -> bool {
     type Texts = std::sync::OnceLock<Option<Vec<String>>>;
