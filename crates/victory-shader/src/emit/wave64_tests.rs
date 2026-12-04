@@ -823,6 +823,76 @@ fn a_lane_mask_joined_with_a_number_is_read_as_the_number_it_is() {
     eprintln!("ran on the hardware device: the mask's bits, or the number");
 }
 
+/// A compare inside a divergent lane branch writes a new VCC mask. Scalar SOPs then carry it to the data read.
+/// lanes that enter. Its mask is then joined with the old VCC and read as a scalar
+/// after EXEC is restored. The branch around the compare must be widened so that
+/// the skipped lanes receive the compare's zero bits, not the old VCC value.
+#[test]
+fn a_compare_mask_join_after_a_lane_branch_names_the_branch_to_widen() {
+    let words = [
+        0x7D88_0000, // v_cmp_gt_u32 vcc_lo, s0, v0: outer lane mask
+        0xBE8C_246A, // s_and_saveexec_b64 s[12:13], vcc
+        0xBF88_0001, // s_cbranch_execz to EXEC restore
+        0x7D88_0C01, // v_cmp_gt_u32 vcc_lo, s1, v6: compare only in the branch
+        0xBEFE_040C, // s_mov_b64 exec, s[12:13]
+        0xBE94_036A, // s_mov_b32 s20, vcc_lo: keep the joined mask
+        0x8715_6A14, // s_and_b32 s21, s20, vcc_lo: combine the carried mask
+        0x876A_157E, // s_and_b32 vcc_lo, exec_lo, s21: intersect with EXEC
+        0x7E00_026A, // v_mov_b32 v0, vcc_lo: read the derived mask as data
+        0x38 << 26 | 0x1C << 18,
+        0x80 << 24 | 2 << 16, // buffer_store_dword v0, off, s[8:11], 0
+    ];
+    let native = native_of(&words, false, 32);
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let branch = branches_of(&p, "s_cbranch_execz")
+        .into_iter()
+        .next()
+        .expect("the divergent skip branch");
+    let st = structure::structure(&p).expect("structure");
+    let (consumer, mask_value) = p
+        .blocks
+        .iter()
+        .enumerate()
+        .find_map(|(b, block)| {
+            block.insts.iter().find_map(|inst| {
+                (inst.name() == "v_mov_b32")
+                    .then(|| inst.read(ir::Reg::S(ir::VCC)))
+                    .flatten()
+                    .map(|v| (b, v))
+            })
+        })
+        .expect("VCC scalar read");
+    let detected = lower::compare_widen_branches_for_test(&p, &st, mask_value, consumer);
+    assert_eq!(
+        detected,
+        Some(vec![branch]),
+        "compare-derived VCC read after divergent branch: consumer={consumer}, value={mask_value:?}, blocks={:?}",
+        p.blocks.iter().enumerate().map(|(b, block)| (b, block.offset, block.preds.clone(), block.insts.iter().map(|i| i.name()).collect::<Vec<_>>())).collect::<Vec<_>>()
+    );
+
+    lower::take_needs();
+    let per_lane = lowered(&native, &p, &HashSet::new());
+    assert!(
+        matches!(&per_lane, Err(ShaderError::Unsupported { what, .. }) if *what == lower::MASK_ELSEWHERE),
+        "the lane-wise form must reject a stale mask on skipped lanes: {:?}",
+        per_lane.err()
+    );
+
+    let needs = lower::take_needs();
+    assert_eq!(
+        lower::branches_around(&st, &needs),
+        Some(vec![branch]),
+        "the compare's divergent region is the branch that must be widened"
+    );
+
+    let shader = lowered(&native, &p, &HashSet::from([branch]))
+        .expect("the widened compare-mask join must lower");
+    if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
+        let mut copy = shader.dxil.clone();
+        v.validate(&mut copy).expect("DXIL validation failed");
+    }
+}
+
 /// A 32-lane console wave. `if (t < s0) { ... SCC = (s1 == 7) }` and a branch on SCC after
 /// the join: the skip brings the SCC of `s_and_saveexec` ("some lane is left") along
 /// (`rtdirectionalshadows:CS_RTShadowTrace32HQ_TiledFarOnly`, 0x360-0x39c). On the console

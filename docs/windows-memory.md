@@ -27,6 +27,28 @@ Get-CimInstance Win32_PageFileUsage | Select-Object Name, AllocatedBaseSize
 Repeat the same load after restarting. Keep the first and second run's commit
 and GPU memory readings so the effect can be checked.
 
+## Automatic headroom for small GPUs
+
+The DXGI local-memory budget does not include every allocation made by DLSS,
+the graphics driver and the swap chain. When that budget is below 7.5 GiB,
+VIctory now plans 512 MiB below it by default, leaving room for those external
+allocations. The effective budget is never reduced below 2 GiB. An explicit
+`VICTORY_VRAM_BUDGET_MB` takes priority and disables this automatic reserve.
+
+To change the reserve for one PowerShell session, set it before launching:
+
+```powershell
+$env:VICTORY_SMALL_CARD_HEADROOM_MB = '512'
+```
+
+The value is in MiB, accepts 0 through 2048, and defaults to 512. Set it to
+`0` to restore the old planning policy. Larger values leave more local VRAM
+for DLSS and the driver, but may park more textures in PC shared memory and
+cause additional transfers. On systems with limited RAM, keep the default
+rather than increasing it blindly. Compare both **Dedicated GPU memory** and
+**Shared GPU memory** in Task Manager during the same scene before and after
+changing the setting.
+
 ## Optional file-backed CPU mirrors
 
 On Windows, `VICTORY_CARD_CPU_FILE=1` backs the CPU mirrors of two-sided GPU

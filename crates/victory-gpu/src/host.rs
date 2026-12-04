@@ -1494,6 +1494,61 @@ fn vram_budget_cap() -> Option<u64> {
     })
 }
 
+/// The budget below which automatic small-card headroom is applied (7.5 GiB).
+const SMALL_CARD_BUDGET: u64 = 7680 << 20;
+
+/// Additional local VRAM left for DLSS, the driver and the swap chain when
+/// Windows gives the process a small local budget. Defaults to 512 MiB;
+/// VICTORY_SMALL_CARD_HEADROOM_MB=0 disables it, values are capped at 2048.
+fn small_card_headroom() -> u64 {
+    static MB: OnceLock<u64> = OnceLock::new();
+    *MB.get_or_init(|| {
+        let mb = std::env::var("VICTORY_SMALL_CARD_HEADROOM_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(512)
+            .min(2048);
+        if mb != 0 {
+            tracing::info!(mb, "automatic headroom for a small local VRAM budget (VICTORY_SMALL_CARD_HEADROOM_MB)");
+        }
+        mb
+    }) << 20
+}
+
+/// The budget used by the texture queue, render-target reserves and card
+/// copies. An explicit player cap wins; otherwise small DXGI local budgets
+/// leave headroom for memory used outside this layer's planner.
+fn planned_vram_budget(system: u64, cap: Option<u64>, headroom: u64) -> u64 {
+    if let Some(cap) = cap {
+        return system.min(cap);
+    }
+    if system == 0 || system >= SMALL_CARD_BUDGET || headroom == 0 {
+        return system;
+    }
+    system.saturating_sub(headroom).max(2048 << 20).min(system)
+}
+
+#[cfg(test)]
+mod planned_vram_budget_tests {
+    use super::planned_vram_budget;
+
+    const MB: u64 = 1 << 20;
+
+    #[test]
+    fn small_local_budgets_keep_room_and_manual_caps_take_priority() {
+        assert_eq!(planned_vram_budget(5116 * MB, None, 512 * MB), 4604 * MB);
+        assert_eq!(planned_vram_budget(5116 * MB, Some(4096 * MB), 512 * MB), 4096 * MB);
+        assert_eq!(planned_vram_budget(5116 * MB, Some(8192 * MB), 512 * MB), 5116 * MB);
+        assert_eq!(planned_vram_budget(11_000 * MB, None, 512 * MB), 11_000 * MB);
+        assert_eq!(planned_vram_budget(0, None, 512 * MB), 0);
+        assert_eq!(planned_vram_budget(5116 * MB, None, 0), 5116 * MB);
+        assert_eq!(planned_vram_budget(2300 * MB, None, 512 * MB), 2048 * MB);
+        assert_eq!(planned_vram_budget(1500 * MB, None, 512 * MB), 1500 * MB);
+        assert_eq!(planned_vram_budget(7680 * MB, None, 512 * MB), 7680 * MB);
+        assert_eq!(planned_vram_budget(7679 * MB, None, 512 * MB), 7167 * MB);
+    }
+}
+
 /// The host if it has been made (never makes it).
 pub(crate) fn host_made() -> Option<&'static Host> {
     HOST.get().and_then(|h| h.as_ref())
@@ -17894,7 +17949,7 @@ impl Host {
             self.log_video_memory("right after that change");
         }
         // (`VICTORY_VRAM_BUDGET_MB`: no more than that is taken as the budget)
-        let budget = vram_budget_cap().map_or(own.Budget, |cap| own.Budget.min(cap));
+        let budget = planned_vram_budget(own.Budget, vram_budget_cap(), small_card_headroom());
         Some([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
     }
 

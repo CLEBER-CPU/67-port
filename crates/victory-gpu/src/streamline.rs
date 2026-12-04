@@ -1214,6 +1214,9 @@ pub fn upscaling() -> bool {
 pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     let plan = PLAN.get()?;
     let sl = SL.get()?;
+    // NGX/CUDA can reserve tens of GiB inside the title's address window.
+    // Keep its free runs elsewhere until Streamline finishes loading.
+    let _window = crate::title_window::hold();
     // SAFETY: the native device.
     let code = unsafe { (sl.set_d3d_device)(device.as_raw()) };
     if code != 0 {

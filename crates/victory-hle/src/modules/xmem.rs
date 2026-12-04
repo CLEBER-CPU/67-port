@@ -378,6 +378,9 @@ pub extern "system" fn XMemVirtualAlloc(
     if !base.is_null() {
         materialize_for(base as usize, size, Touch::TitleCall);
     }
+    // A title-chosen reservation must wait while Streamline holds the free
+    // address window for NVIDIA's libraries. Explicit-address operations do not.
+    let _window = base.is_null().then(victory_gpu::title_window::allocating);
     let (lowest, highest) = address_range(flags);
     let mut requirements = MEM_ADDRESS_REQUIREMENTS {
         LowestStartingAddress: lowest as *mut c_void,

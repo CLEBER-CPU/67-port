@@ -14,6 +14,18 @@ from a folder you name; if anything is missing (the folder, a signature, a
 feature on this GPU, the device hand-over), the log says what, and the title's
 own upscaling and our plain present run as before.
 
+## DLSS startup address-space protection
+
+When Streamline gives the D3D12 device to NVIDIA, NGX and CUDA may reserve large
+virtual-address ranges. On some PCs those reservations can overlap the
+title's own 4–128 GiB address window and leave too little room for its heap.
+The port temporarily reserves the window's currently free runs while
+`slSetD3DDevice` loads the libraries, then gives those reservations back.
+This reserves address space only, not physical RAM or VRAM. New title
+`XMemVirtualAlloc` requests wait during that short interval.
+`VICTORY_DLSS_WINDOW_HOLD=0` disables the protection; it is on by default
+when the Streamline device path is used.
+
 ## Setup
 
 1. Download NVIDIA's Streamline SDK release (NVIDIA RTX SDK license) from

@@ -21,6 +21,18 @@ use crate::native::{HwStage, NativeProgram, ResourceType, RootType, StageIo, Usa
 use crate::resource::{Address, CODE, MEMORY, Resources, Role, Site, Source};
 use crate::structure::{Atom, Bool, LaneExit, Structured};
 
+#[cfg(test)]
+pub(super) fn compare_widen_branches_for_test(
+    p: &Program,
+    st: &Structured,
+    value: Value,
+    consumer: usize,
+) -> Option<Vec<usize>> {
+    let joins = CompareJoins::new(p, st)?;
+    let needs = joins.skipped_value(p, value, consumer);
+    analysis::branches_around(st, &needs)
+}
+
 #[path = "descriptor_data.rs"]
 mod descriptor_data;
 
@@ -734,8 +746,9 @@ pub(super) use analysis::{
 #[cfg(test)]
 pub(super) use analysis::wave64_why_reasons;
 use analysis::{
-    UavOrder, all_lane_blocks_of, every_thread_blocks, lane_constant_masks, lane_uniform,
-    lds_analyze, lds_bounds, lds_init_hoist_on, log_wave64_why, meeting_mode, need, uav_order,
+    CompareJoins, UavOrder, all_lane_blocks_of, every_thread_blocks, lane_constant_masks,
+    lane_uniform, lds_analyze, lds_bounds, lds_init_hoist_on, log_wave64_why, meeting_mode, need,
+    uav_order,
 };
 
 /// The widest wave the host GPU runs (0: not known – no host-specific forms); see
@@ -773,6 +786,20 @@ pub(super) fn with_half_meets<R>(f: impl FnOnce() -> R) -> R {
 
 pub(super) fn half_meets() -> bool {
     HALF_MEETS.get()
+}
+
+thread_local! {
+    /// When set, compare-mask joins retain per-lane values for lanes that
+    /// skipped the compare instead of requesting a wave-wide branch retry.
+    static PER_LANE_COMPARE_JOINS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs a translation with compare-mask joins evaluated per lane.
+pub(super) fn with_per_lane_compare_joins<R>(f: impl FnOnce() -> R) -> R {
+    let before = PER_LANE_COMPARE_JOINS.replace(true);
+    let result = f();
+    PER_LANE_COMPARE_JOINS.set(before);
+    result
 }
 
 /// LDS dwords a host thread group has (D3D12: 32 KiB).
@@ -4086,6 +4113,13 @@ impl<'a> Lower<'a> {
     /// A dword of a lane mask as a number: the ballot of the lanes' bits,
     /// taken in the block that writes the mask (see [`MaskData`]).
     fn mask_dword(&mut self, v: Value) -> Result<V, Why> {
+        let at = self.cur_ir;
+        self.mask_dword_at(v, at)
+    }
+
+    /// As `mask_dword`, with the IR block that consumes a phi input. During
+    /// `fill_phis`, `cur_ir` no longer names the phi's merge block.
+    fn mask_dword_at(&mut self, v: Value, at_ir: usize) -> Result<V, Why> {
         let (lo, high) = match self.x.st.highs.get(&v) {
             Some(&lo) => (lo, true),
             None => (v, false),
@@ -4097,7 +4131,38 @@ impl<'a> Lower<'a> {
         let made = self.def_block.get(&lo).copied();
         let whole = self.exchange.is_some() && !self.local && made.is_none_or(|b| self.all_lanes(b))
             || self.every_lane.as_ref().is_some_and(|all| made.is_none_or(|b| all.get(b).copied().unwrap_or(false)));
+        #[cfg(test)]
+        let debug_compare_join = std::thread::current()
+            .name()
+            .is_some_and(|name| name.contains("a_compare_mask_join_after_a_lane_branch_names_the_branch_to_widen"));
+        #[cfg(test)]
+        if debug_compare_join {
+            eprintln!(
+                "compare-join probe: value={lo:?} at_ir={at_ir} active={} whole={whole} made={made:?} compare_zeros={} masks={} highs={}",
+                self.x.st.active.contains(&lo),
+                self.compare_zeros(),
+                self.x.st.masks.contains_key(&lo),
+                self.x.st.highs.contains_key(&lo),
+            );
+        }
         if !self.x.st.active.contains(&lo) && !whole {
+            // A compare inside a lane-divergent region writes zero bits for
+            // lanes that EXEC excluded. If those lanes later read the result
+            // as a number, widen the branch that contains the compare instead
+            // of failing early with MASK_ELSEWHERE.
+            if self.compare_zeros()
+                && let Some(joins) = CompareJoins::new(self.x.p, self.x.st)
+            {
+                let compares = joins.skipped_value(self.x.p, lo, at_ir);
+                #[cfg(test)]
+                if debug_compare_join {
+                    eprintln!("compare-join candidates: {compares:?}");
+                }
+                if !compares.is_empty() {
+                    compares.into_iter().for_each(need);
+                    return Err(LANE_MASK);
+                }
+            }
             if self.exchange.is_some() && !self.local {
                 need(made.unwrap_or(0));
             }
@@ -14817,12 +14882,31 @@ impl<'a> Lower<'a> {
         e
     }
 
+    /// Whether compare writes in divergent regions must be treated as zero for
+    /// lanes excluded by EXEC. On a split wave64 host this requires the wave-wide
+    /// route, whose barriers keep the two host halves in lockstep.
+    fn compare_zeros(&self) -> bool {
+        self.mask_data == MaskData::Console
+            && !LOCAL_WAVES.get()
+            && !LOCAL_ANY.get()
+            && !PER_LANE_COMPARE_JOINS.get()
+            && std::env::var_os("VICTORY_WAVE_WIDE").is_none_or(|v| v != "0")
+            && (!(self.x.native.wave64 && host_max_wave() == 32)
+                || std::env::var_os("VICTORY_WAVE_WIDE").is_some_and(|v| v == "1")
+                || !self.x.st.wide.is_empty())
+    }
+
     fn fill_phis(&mut self) -> Result<(), Stop> {
         let p = self.x.p;
         // Lane-mask joins first (what an edge brings may ask for more joins,
         // of masks and of numbers): each edge's mask as the structure
         // tracked it, a constant or a scalar-built one included.
         let st = self.x.st;
+        let joins = if self.compare_zeros() {
+            CompareJoins::new(p, st)
+        } else {
+            None
+        };
         while let Some((v, b, i)) = self.pending_masks.pop() {
             let phi = &p.blocks[b].phis[i];
             let offset = p.blocks[b].offset;
@@ -14830,6 +14914,13 @@ impl<'a> Lower<'a> {
                 .phi_masks
                 .get(&phi.value)
                 .ok_or_else(|| unsupported(offset, "a lane-mask join of an untracked mask"))?;
+            if let Some(joins) = &joins {
+                let around = joins.skipped(p, b, i, Some(args));
+                if !around.is_empty() {
+                    around.into_iter().for_each(need);
+                    return Err(Stop::Retry(phi.value, LANE_MASK));
+                }
+            }
             let mut incoming = Vec::new();
             for (n, &q) in p.blocks[b].preds.iter().enumerate() {
                 // (a lifted query's header has no back edge left)
@@ -14871,6 +14962,16 @@ impl<'a> Lower<'a> {
         } else {
             Vec::new()
         };
+        // When the compare-join route widens branches, follow the SGPR joins
+        // that carry compare masks so nested compare results get the same treatment.
+        if joins.is_some() && !st.wide.is_empty() {
+            let sgpr = |v: &Value| {
+                self.phi_at
+                    .get(v)
+                    .is_some_and(|&(b, i)| matches!(p.blocks[b].phis[i].reg, Reg::S(_)))
+            };
+            work.extend(self.read_phis.iter().copied().filter(sgpr));
+        }
         while let Some(v) = work.pop() {
             let Some(&(b, i)) = self.phi_at.get(&v) else {
                 continue;
@@ -14882,9 +14983,39 @@ impl<'a> Lower<'a> {
                 }
             }
         }
+        let mut checked = HashSet::new();
         for (v, b, i) in std::mem::take(&mut self.data_phis) {
             let phi = &p.blocks[b].phis[i];
             let bit = phi.reg == Reg::Scc;
+            // A compare mask may be carried through several SGPR joins before
+            // a later instruction reads it as data. Trace that chain once and
+            // request widening for every divergent branch that skipped a compare.
+            if let Some(joins) = &joins
+                && matches!(phi.reg, Reg::S(_))
+                && self.read_phis.contains(&phi.value)
+            {
+                let (mut around, mut work) = (Vec::new(), vec![(b, i)]);
+                while let Some((jb, ji)) = work.pop() {
+                    if !checked.insert((jb, ji)) {
+                        continue;
+                    }
+                    for r in joins.skipped(p, jb, ji, None) {
+                        if !around.contains(&r) {
+                            around.push(r);
+                        }
+                    }
+                    work.extend(
+                        p.blocks[jb].phis[ji]
+                            .args
+                            .iter()
+                            .filter_map(|a| self.phi_at.get(a).copied()),
+                    );
+                }
+                if !around.is_empty() {
+                    around.into_iter().for_each(need);
+                    return Err(Stop::Retry(phi.value, LANE_MASK));
+                }
+            }
             // A join of numbers with dead registers (`dead`): the paths that bring those
             // never read the result, so they bring zero. Not for a join that is itself a
             // lane mask (a ballot gives that one as data).
@@ -14930,7 +15061,7 @@ impl<'a> Lower<'a> {
                             && self.mask_data == MaskData::Console
                             && (st.masks.contains_key(&arg) || st.highs.contains_key(&arg)) =>
                     {
-                        match self.mask_dword(arg) {
+                        match self.mask_dword_at(arg, b) {
                             Ok(x) => x,
                             Err(why) => return Err(Stop::Retry(phi.value, why)),
                         }
