@@ -1534,8 +1534,8 @@ fn widens_exec(native: &NativeProgram) -> bool {
 /// indoors on an RTX 5070, where many lights meet many particles.
 // Hair classification and hair-only shadow masks stay on the ordinary path by default.
 // Darner documented rectangular beard/hair patches when CS_HairTileClassify was
- // folded; keep this pass out of automatic folding until the target game build is
- // visually verified on the host GPU. Tiled shadow passes are also cheaper unfolded.
+// folded; keep this pass out of automatic folding until the target game build is
+// visually verified on the host GPU. Tiled shadow passes are also cheaper unfolded.
 const UNFOLDED_BY_DEFAULT: &[&str] = &[
     "lightAtlas",
     "CS_ShadowRenderTiled",
