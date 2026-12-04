@@ -4131,6 +4131,20 @@ impl<'a> Lower<'a> {
         let made = self.def_block.get(&lo).copied();
         let whole = self.exchange.is_some() && !self.local && made.is_none_or(|b| self.all_lanes(b))
             || self.every_lane.as_ref().is_some_and(|all| made.is_none_or(|b| all.get(b).copied().unwrap_or(false)));
+        #[cfg(test)]
+        let debug_compare_join = std::thread::current()
+            .name()
+            .is_some_and(|name| name.contains("a_compare_mask_join_after_a_lane_branch_names_the_branch_to_widen"));
+        #[cfg(test)]
+        if debug_compare_join {
+            eprintln!(
+                "compare-join probe: value={lo:?} at_ir={at_ir} active={} whole={whole} made={made:?} compare_zeros={} masks={} highs={}",
+                self.x.st.active.contains(&lo),
+                self.compare_zeros(),
+                self.x.st.masks.contains_key(&lo),
+                self.x.st.highs.contains_key(&lo),
+            );
+        }
         if !self.x.st.active.contains(&lo) && !whole {
             // A compare inside a lane-divergent region writes zero bits for
             // lanes that EXEC excluded. If those lanes later read the result
@@ -4140,6 +4154,10 @@ impl<'a> Lower<'a> {
                 && let Some(joins) = CompareJoins::new(self.x.p, self.x.st)
             {
                 let compares = joins.skipped_value(self.x.p, lo, at_ir);
+                #[cfg(test)]
+                if debug_compare_join {
+                    eprintln!("compare-join candidates: {compares:?}");
+                }
                 if !compares.is_empty() {
                     compares.into_iter().for_each(need);
                     return Err(LANE_MASK);
