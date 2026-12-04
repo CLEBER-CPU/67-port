@@ -1543,6 +1543,19 @@ const UNFOLDED_BY_DEFAULT: &[&str] = &[
     "CS_HairTileClassify",
 ];
 
+fn container_holds_any(c: &Container, texts: &[String]) -> bool {
+    texts.iter().any(|text| {
+        let text = text.as_bytes();
+        c.parts.iter().any(|part| part.data.windows(text.len()).any(|window| window == text))
+    })
+}
+
+/// The selection rule without environment access, so the default skip list can be tested.
+fn fold_selected(c: &Container, only: Option<&[String]>, skip: Option<&[String]>) -> bool {
+    only.is_none_or(|list| container_holds_any(c, list))
+        && !skip.is_some_and(|list| container_holds_any(c, list))
+}
+
 fn fold_named(c: &Container) -> bool {
     type Texts = std::sync::OnceLock<Option<Vec<String>>>;
     static ONLY: Texts = std::sync::OnceLock::new();
@@ -1552,17 +1565,44 @@ fn fold_named(c: &Container) -> bool {
             .ok()
             .map(|v| v.split(',').map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect::<Vec<_>>())
     };
-    let holds = |list: &Vec<String>| {
-        list.iter().any(|t| {
-            let t = t.as_bytes();
-            c.parts.iter().any(|p| p.data.windows(t.len()).any(|w| w == t))
-        })
-    };
     let only = ONLY.get_or_init(|| texts("VICTORY_WAVE_FOLDED_ONLY"));
     let skip = SKIP.get_or_init(|| {
         texts("VICTORY_WAVE_FOLDED_SKIP").or_else(|| Some(UNFOLDED_BY_DEFAULT.iter().map(|t| t.to_string()).collect()))
     });
-    only.as_ref().is_none_or(holds) && !skip.as_ref().is_some_and(holds)
+    fold_selected(c, only.as_deref(), skip.as_deref())
+}
+
+#[cfg(test)]
+mod fold_selection_tests {
+    use super::*;
+
+    fn named_container(name: &'static [u8]) -> Container<'static> {
+        Container {
+            digest: [0; 16],
+            version: (1, 0),
+            parts: vec![crate::dxbc::Part {
+                fourcc: FourCC::DXIL,
+                offset: 0,
+                data: name,
+            }],
+        }
+    }
+
+    #[test]
+    fn hair_tile_classifier_is_excluded_from_default_folding() {
+        let hair = named_container(b"prefix:CS_HairTileClassify:suffix");
+        let ordinary = named_container(b"prefix:CS_OtherCompute:suffix");
+        let skip: Vec<String> = UNFOLDED_BY_DEFAULT.iter().map(|name| (*name).to_owned()).collect();
+
+        assert!(!fold_selected(&hair, None, Some(&skip)));
+        assert!(fold_selected(&ordinary, None, Some(&skip)));
+    }
+
+    #[test]
+    fn explicit_empty_skip_list_removes_only_the_default_exclusions() {
+        let hair = named_container(b"prefix:CS_HairTileClassify:suffix");
+        assert!(fold_selected(&hair, None, Some(&[])));
+    }
 }
 
 /// `native` (a console wave64 compute program) folded for a host of 32-lane waves
