@@ -196,3 +196,14 @@ its memory accesses swapped for values made from the thread's place, through the
 own folding). In game (HE2): the beard whole with everything folded, no trails on the arm.
 Title: 175 programs folded (173 before), the same 25,781 translated.
 
+## 67-port safety fallback
+
+The 67-port default skip list keeps `CS_HairTileClassify` and
+`CS_GenerateShadowMasks_HairOnly` out of automatic Wave64 folding while the
+hair rendering path is being checked on the target GPU. This avoids relying
+on a classifier whose folded form was previously observed to produce
+rectangular beard/hair patches. The general folding implementation and its
+synthetic classifier tests remain enabled for other programs. For controlled
+testing only, `VICTORY_WAVE_FOLDED_SKIP=` removes the default exclusions.
+
+
